@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Digital Wallet</title>
+<style>
+  :root { --ink:#1b1f3b; --muted:#6b7090; --line:#e4e6f2; --bg:#f6f7fc; --brand:#3b47c9; --ok:#13795b; --bad:#b42318; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--ink); background:var(--bg); }
+  header { padding:20px 28px; background:#fff; border-bottom:1px solid var(--line); display:flex; align-items:center; gap:16px; flex-wrap:wrap; }
+  header h1 { font-size:20px; margin:0; flex:1; }
+  main { max-width:1100px; margin:24px auto; padding:0 20px; display:grid; grid-template-columns:340px 1fr; gap:20px; }
+  @media (max-width: 860px) { main { grid-template-columns:1fr; } }
+  section { background:#fff; border:1px solid var(--line); border-radius:12px; padding:18px; margin-bottom:20px; }
+  h2 { font-size:15px; margin:0 0 12px; }
+  label { display:block; font-size:13px; color:var(--muted); margin:8px 0 4px; }
+  input, select { width:100%; padding:9px 10px; border:1px solid var(--line); border-radius:8px; font:inherit; }
+  button { margin-top:12px; padding:9px 14px; border:0; border-radius:8px; background:var(--brand); color:#fff; font:inherit; cursor:pointer; }
+  button.secondary { background:#eef0fb; color:var(--brand); }
+  button:disabled { opacity:.5; cursor:default; }
+  .row { display:flex; gap:8px; } .row > * { flex:1; }
+  .balance { font-size:34px; font-weight:650; font-variant-numeric:tabular-nums; }
+  .muted { color:var(--muted); font-size:13px; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th, td { text-align:left; padding:8px 6px; border-bottom:1px solid var(--line); }
+  th { color:var(--muted); font-weight:500; font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
+  td.amt { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .credit { color:var(--ok); } .debit { color:var(--ink); }
+  #toast { position:fixed; bottom:20px; right:20px; max-width:420px; padding:12px 16px; border-radius:10px; background:var(--ink); color:#fff; display:none; white-space:pre-line; }
+  #toast.bad { background:var(--bad); }
+  .tabs { display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px; }
+  .tabs button { margin:0; }
+  .tabs button.active { background:var(--brand); color:#fff; }
+  .hidden { display:none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Digital Wallet</h1>
+  <select id="userSwitch" style="width:auto"></select>
+  <button class="secondary" id="reconBtn" style="margin:0">Run reconciliation</button>
+</header>
+
+<main>
+  <div>
+    <section>
+      <h2>Create a user</h2>
+      <form id="signup">
+        <label>Name</label><input name="name" required maxlength="100" placeholder="Asha Rao">
+        <label>Phone</label><input name="phone" required pattern="\+?[0-9]{10,15}" placeholder="9876543210">
+        <label>Type</label>
+        <select name="kind"><option value="PERSONAL">Person</option><option value="MERCHANT">Shop</option></select>
+        <button>Create</button>
+      </form>
+      <p class="muted">Tokens are kept in this browser so you can switch between users.</p>
+    </section>
+
+    <section id="actions" class="hidden">
+      <div class="tabs">
+        <button class="secondary active" data-tab="pay">Pay</button>
+        <button class="secondary" data-tab="topup">Add money</button>
+        <button class="secondary" data-tab="withdraw">Withdraw</button>
+      </div>
+
+      <form id="pay" data-path="/v1/payments">
+        <label>Recipient phone</label><input name="to_phone" required>
+        <label>Amount (₹)</label><input name="amount" required inputmode="decimal" placeholder="250.00">
+        <label>Note</label><input name="note" maxlength="140">
+        <div class="row"><button>Pay</button><button type="button" class="secondary twice">Send twice</button></div>
+      </form>
+
+      <form id="topup" data-path="/v1/wallet/topup" class="hidden">
+        <label>Amount (₹)</label><input name="amount" required inputmode="decimal" placeholder="1000.00">
+        <label>Bank reference</label><input name="bank_reference" required>
+        <div class="row"><button>Add money</button><button type="button" class="secondary twice">Send twice</button></div>
+      </form>
+
+      <form id="withdraw" data-path="/v1/wallet/withdraw" class="hidden">
+        <label>Amount (₹)</label><input name="amount" required inputmode="decimal">
+        <div class="row"><button>Withdraw</button><button type="button" class="secondary twice">Send twice</button></div>
+      </form>
+      <p class="muted">"Send twice" fires the same request twice at once with one Idempotency-Key, as a phone on a flaky network would. Only one goes through.</p>
+    </section>
+  </div>
+
+  <div id="walletPane" class="hidden">
+    <section>
+      <div class="muted" id="who"></div>
+      <div class="balance" id="balance">₹0.00</div>
+    </section>
+    <section>
+      <h2>History</h2>
+      <table><thead><tr><th>When</th><th>What</th><th>With</th><th class="amt">Amount</th><th class="amt">Balance</th></tr></thead>
+        <tbody id="history"></tbody></table>
+      <button class="secondary hidden" id="more">Load more</button>
+    </section>
+  </div>
+</main>
+<div id="toast"></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const store = JSON.parse(localStorage.getItem('wallet.users') || '[]');
+let current = store[0] || null;
+let cursor = null;
+
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const rupees = (p) => '₹' + (p / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+function toPaise(text) {
+  if (!/^\d+(\.\d{1,2})?$/.test(text.trim())) throw new Error('Enter an amount like 250 or 250.50');
+  const [r, p = ''] = text.trim().split('.');
+  return Number(r) * 100 + Number(p.padEnd(2, '0'));
+}
+function toast(msg, bad) {
+  const t = $('#toast'); t.textContent = msg; t.className = bad ? 'bad' : ''; t.style.display = 'block';
+  clearTimeout(toast.h); toast.h = setTimeout(() => (t.style.display = 'none'), 4500);
+}
+async function api(method, path, body, key) {
+  const headers = { 'content-type': 'application/json' };
+  if (current) headers.authorization = 'Bearer ' + current.token;
+  if (key) headers['idempotency-key'] = key;
+  const res = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  const json = await res.json();
+  return { ok: res.ok, status: res.status, json, replayed: res.headers.get('idempotent-replayed') === 'true' };
+}
+
+function renderUsers() {
+  $('#userSwitch').innerHTML = store.length
+    ? store.map((u, i) => `<option value="${i}" ${u.id === current?.id ? 'selected' : ''}>${esc(u.name)} (${esc(u.phone)})</option>`).join('')
+    : '<option>No users yet</option>';
+  $('#actions').classList.toggle('hidden', !current);
+  $('#walletPane').classList.toggle('hidden', !current);
+}
+
+async function refresh() {
+  if (!current) return;
+  const me = await api('GET', '/v1/me');
+  if (!me.ok) return toast(me.json.error.message, true);
+  $('#who').textContent = `${me.json.user.name} · ${me.json.user.kind === 'MERCHANT' ? 'Shop' : 'Person'} · ${me.json.user.phone}`;
+  $('#balance').textContent = rupees(me.json.wallet.balance);
+  cursor = null; $('#history').innerHTML = '';
+  await loadHistory();
+}
+async function loadHistory() {
+  const r = await api('GET', '/v1/wallet/transactions?limit=15' + (cursor ? '&cursor=' + cursor : ''));
+  if (!r.ok) return;
+  for (const t of r.json.items) {
+    const cp = t.counterparty.system ? 'Bank' : t.counterparty.name;
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td>${new Date(t.created_at).toLocaleString()}</td><td></td><td></td>
+      <td class="amt ${t.direction === 'CREDIT' ? 'credit' : 'debit'}">${t.direction === 'CREDIT' ? '+' : '−'}${rupees(t.amount)}</td>
+      <td class="amt">${rupees(t.balance_after)}</td>`;
+    tr.children[1].textContent = t.type + (t.type === 'TRANSFER' && t.note ? ' · ' + t.note : '');
+    tr.children[2].textContent = cp;
+    $('#history').append(tr);
+  }
+  cursor = r.json.next_cursor;
+  $('#more').classList.toggle('hidden', !cursor);
+}
+
+$('#signup').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = Object.fromEntries(new FormData(e.target));
+  const saved = current; current = null;
+  const r = await api('POST', '/v1/users', f);
+  if (!r.ok) { current = saved; return toast(r.json.error.message, true); }
+  current = { ...r.json.user, token: r.json.token };
+  store.unshift(current); localStorage.setItem('wallet.users', JSON.stringify(store));
+  e.target.reset(); renderUsers(); refresh(); toast(`Created ${current.name}`);
+});
+$('#userSwitch').addEventListener('change', (e) => { current = store[e.target.value]; renderUsers(); refresh(); });
+$('#more').addEventListener('click', loadHistory);
+document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => {
+  document.querySelectorAll('.tabs button').forEach((x) => x.classList.toggle('active', x === b));
+  for (const id of ['pay', 'topup', 'withdraw']) $('#' + id).classList.toggle('hidden', id !== b.dataset.tab);
+}));
+
+// One Idempotency-Key per payment attempt. It is kept until the server gives a final answer, so a
+// retry after a network error re-uses it and can never pay twice.
+async function submitMoney(form, times) {
+  let body;
+  try {
+    body = Object.fromEntries(new FormData(form));
+    body.amount = toPaise(body.amount);
+    if (!body.note) delete body.note;
+  } catch (err) { return toast(err.message, true); }
+  form.dataset.key ||= crypto.randomUUID();
+  const key = form.dataset.key;
+  form.querySelectorAll('button').forEach((b) => (b.disabled = true));
+  try {
+    const results = await Promise.all(Array.from({ length: times }, () => api('POST', form.dataset.path, body, key)));
+    const first = results.find((r) => !r.replayed) || results[0];
+    if (first.status >= 500) return toast('Network or server problem. Press again; it is safe to retry.', true);
+    delete form.dataset.key;
+    if (!first.ok) return toast(first.json.error.message, true);
+    const ids = new Set(results.map((r) => r.json.transaction?.id));
+    toast(times > 1
+      ? `Sent ${times} identical requests.\nTransactions created: ${ids.size}\nReplayed: ${results.filter((r) => r.replayed).length}`
+      : `Done. New balance ${rupees(first.json.balance)}`);
+    form.reset(); refresh();
+  } catch {
+    toast('Network error. Press again; the same key is re-used, so it is safe.', true);
+  } finally {
+    form.querySelectorAll('button').forEach((b) => (b.disabled = false));
+  }
+}
+for (const form of document.querySelectorAll('form[data-path]')) {
+  form.addEventListener('submit', (e) => { e.preventDefault(); submitMoney(form, 1); });
+  form.querySelector('.twice').addEventListener('click', () => form.reportValidity() && submitMoney(form, 2));
+}
+$('#topup').addEventListener('focusin', (e) => {
+  const ref = e.currentTarget.elements.bank_reference;
+  if (!ref.value) ref.value = 'BANK-' + Date.now();
+});
+
+$('#reconBtn').addEventListener('click', async () => {
+  const key = prompt('Admin key (default: dev-admin-key)', 'dev-admin-key');
+  if (!key) return;
+  const res = await fetch('/admin/reconciliation', { headers: { 'x-admin-key': key } });
+  const r = await res.json();
+  if (r.error) return toast(r.error.message, true);
+  toast(`${r.ok ? 'All checks passed' : 'RECONCILIATION FAILED'}\n` +
+    r.checks.map((c) => `${c.ok ? '✓' : '✗'} ${c.description}`).join('\n') +
+    `\nMoney in wallets: ${rupees(r.totals_now.money_in_user_wallets)}`, !r.ok);
+});
+
+renderUsers(); refresh();
+</script>
+</body>
+</html>

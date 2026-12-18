@@ -1,0 +1,17 @@
+{
+  "name": "digital-wallet",
+  "version": "1.0.0",
+  "description": "A digital wallet with a double-entry ledger, idempotent payments and concurrency-safe balances.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node start.js",
+    "start:cluster": "node start.js --workers 4",
+    "server": "node --disable-warning=ExperimentalWarning src/server.js",
+    "reconcile": "node --disable-warning=ExperimentalWarning scripts/reconcile.js",
+    "test": "node --disable-warning=ExperimentalWarning --test --test-concurrency=1 \"test/**/*.test.js\""
+  },
+  "license": "MIT"
+}
